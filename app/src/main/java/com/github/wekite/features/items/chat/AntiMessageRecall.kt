@@ -13,6 +13,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.RelativeLayout
 import android.widget.TextView
@@ -317,7 +318,32 @@ private object RecallMarks : WeChatMessageViewApi.ICreateViewListener {
             }
             return null
         }
-        return find(row, 0)
+        // Text bubbles have MMNeat7extView, but image/video bubbles do not.
+        // Fall back to the largest visible image in this message row; the tiny
+        // avatar is intentionally excluded by the size floor.
+        find(row, 0)?.let { return it }
+        val density = row.resources.displayMetrics.density
+        val minSide = (40 * density).toInt()
+        val minArea = (56 * density) * (56 * density)
+        var best: ImageView? = null
+        var bestArea = minArea
+        fun findImage(view: View, depth: Int) {
+            if (depth > 24 || view.visibility != View.VISIBLE) return
+            if (view is ImageView) {
+                val width = maxOf(view.width, view.measuredWidth)
+                val height = maxOf(view.height, view.measuredHeight)
+                val area = width.toFloat() * height.toFloat()
+                if (width >= minSide && height >= minSide && area > bestArea) {
+                    best = view
+                    bestArea = area
+                }
+            }
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) findImage(view.getChildAt(i), depth + 1)
+            }
+        }
+        findImage(row, 0)
+        return best
     }
 }
 
