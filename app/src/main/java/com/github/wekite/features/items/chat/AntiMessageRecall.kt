@@ -1,7 +1,10 @@
 package com.github.wekite.features.items.chat
 
 import android.app.Activity
+import android.app.PendingIntent
 import android.content.Context
+import android.content.ComponentName
+import android.content.Intent
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
@@ -45,6 +48,7 @@ import com.github.wekite.ui.content.TextButton
 import com.github.wekite.ui.content.dialogSwitchColors
 import com.github.wekite.ui.content.dialogListItemColors
 import com.github.wekite.ui.utils.showComposeDialog
+import com.github.wekite.ui.utils.toBitmap
 import com.github.wekite.utils.HostInfo
 import com.github.wekite.utils.HookParam
 import com.github.wekite.utils.WeLogger
@@ -132,7 +136,7 @@ object AntiMessageRecall : ClickableFeature(), WeXmlParserApi.IAfterParseListene
                     )
 
                     if (showRecallReminder) {
-                        RecallReminder.show(interceptNotice)
+                        RecallReminder.show(interceptNotice, talker, senderName)
                     }
 
                     WeLogger.i(TAG, "blocked message revoke")
@@ -320,17 +324,20 @@ private object RecallMarks : WeChatMessageViewApi.ICreateViewListener {
 /** RT-style transient in-chat reminder with system-notification fallback. */
 private object RecallReminder {
     private const val TAG = "RecallReminder"
-    private const val CHANNEL_ID = "rtwechat_recall"
+    // v4: use a fresh high-importance channel so existing installs do not keep
+    // the old DEFAULT channel's quiet heads-up policy after the notification
+    // layout was changed to match the reference screenshot.
+    private const val CHANNEL_ID = "rtwechat_recall_v2"
     private val mainHandler = Handler(Looper.getMainLooper())
     private val notificationIds = AtomicInteger(0x5254)
 
-    fun show(message: String) {
+    fun show(message: String, talker: String, senderName: String) {
         mainHandler.post {
             val activity = getTopMostActivity()
             if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
                 if (showInChat(activity, message)) return@post
             }
-            showNotification(message)
+            showNotification(talker, senderName)
         }
     }
 
@@ -396,7 +403,7 @@ private object RecallReminder {
         }
     }
 
-    private fun showNotification(message: String) {
+    private fun showNotification(talker: String, senderName: String) {
         try {
             val context = HostInfo.application
             val manager = NotificationManagerCompat.from(context)
@@ -405,19 +412,50 @@ private object RecallReminder {
                 return
             }
             manager.createNotificationChannel(
-                NotificationChannelCompat.Builder(CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_DEFAULT)
+                NotificationChannelCompat.Builder(CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_HIGH)
                     .setName("撤回提醒")
                     .setDescription("消息撤回及拦截结果")
                     .build()
             )
+
+            // ChattingUI accepts the same Chat_User extra as微信自身的通知。
+            // Keeping this as an explicit activity PendingIntent also works when
+            // 微信的 LauncherUI is not currently alive.
+            val openChatIntent = Intent().apply {
+                component = ComponentName(
+                    context.packageName,
+                    "com.tencent.mm.ui.chatting.ChattingUI",
+                )
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                putExtra("Chat_User", talker)
+                putExtra("finish_direct", true)
+            }
+            val openChat = PendingIntent.getActivity(
+                context,
+                talker.hashCode(),
+                openChatIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+
+            val displayName = senderName.trim().ifEmpty { "对方" }
+            val notificationText = "\"$displayName\"撤回了一条消息（已拦截）"
+            val appIcon = HostInfo.appInfo.icon.takeIf { it != 0 }
+            val largeIcon = runCatching {
+                val size = (48 * context.resources.displayMetrics.density).toInt().coerceAtLeast(48)
+                context.packageManager.getApplicationIcon(context.applicationInfo).toBitmap(size, size)
+            }.getOrNull()
             val notification = NotificationCompat.Builder(context)
                 .setChannelId(CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_menu_view)
+                .setSmallIcon(appIcon ?: android.R.drawable.ic_menu_view)
                 .setContentTitle("撤回提醒")
-                .setContentText("对方撤回了一条信息")
+                .setContentText(notificationText)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(notificationText))
+                .setContentIntent(openChat)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setAutoCancel(true)
+                .apply { largeIcon?.let { setLargeIcon(it) } }
                 .build()
             manager.notify(notificationIds.incrementAndGet(), notification)
         } catch (e: Throwable) {
