@@ -11,6 +11,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.RelativeLayout
 import android.widget.TextView
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
@@ -29,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.github.wekite.features.api.core.WeDatabaseApi
+import com.github.wekite.features.api.ui.WeChatMessageViewApi
 import com.github.wekite.features.api.core.WeMessageApi
 import com.github.wekite.features.api.core.WeXmlParserApi
 import com.github.wekite.features.api.core.models.MessageInfo
@@ -47,26 +49,35 @@ import com.github.wekite.utils.HostInfo
 import com.github.wekite.utils.HookParam
 import com.github.wekite.utils.WeLogger
 import com.github.wekite.utils.formatEpoch
+import java.util.Collections
+import java.util.WeakHashMap
 import com.github.wekite.utils.android.getTopMostActivity
 import java.util.concurrent.atomic.AtomicInteger
 
 @Feature(name = "防撤回", categories = ["聊天"], description = "阻止撤回消息")
-object AntiMessageRecall : ClickableFeature(), WeXmlParserApi.IAfterParseListener {
+object AntiMessageRecall : ClickableFeature(), WeXmlParserApi.IAfterParseListener,
+    WeChatMessageViewApi.ICreateViewListener {
 
     private const val TAG = "AntiMessageRecall"
 
     private var showRecallReminder by prefOption("recall_toast", true)
-    private var pattern by prefOption("recall_pattern", $$"「$sender」撤回了一条消息（已拦截）")
+    private var pattern by prefOption("recall_pattern", $$"↑ 「$sender」尝试撤回上一条消息（已阻止）↑")
     private var timeFormat by prefOption("recall_time_format", "yyyy/MM/dd HH:mm:ss")
 
     private val NAME_REGEX = Regex("([\"「])(.*?)([」\"])")
 
     override fun onEnable() {
         WeXmlParserApi.addListener(this)
+        WeChatMessageViewApi.addListener(RecallMarks)
     }
 
     override fun onDisable() {
         WeXmlParserApi.removeListener(this)
+        WeChatMessageViewApi.removeListener(RecallMarks)
+    }
+
+    override fun onCreateView(param: HookParam, view: View) {
+        RecallMarks.onCreateView(param, view)
     }
 
     private const val TYPE_KEY = $$".sysmsg.$type"
@@ -98,6 +109,7 @@ object AntiMessageRecall : ClickableFeature(), WeXmlParserApi.IAfterParseListene
                         return
                     }
 
+                    RecallMarks.mark(msgId)
                     result[TYPE_KEY] = null
 
                     val replaceMsg = result[".sysmsg.revokemsg.replacemsg"] as? String?
@@ -174,6 +186,134 @@ object AntiMessageRecall : ClickableFeature(), WeXmlParserApi.IAfterParseListene
                     }) { Text("确定") }
                 })
         }
+    }
+}
+
+/** RT-style: keep the recalled bubble and attach the “已撤回” pill. */
+private object RecallMarks : WeChatMessageViewApi.ICreateViewListener {
+    private const val TAG = "RecallMarks"
+    private val marks = Collections.synchronizedSet(LinkedHashSet<String>())
+    private val rows = Collections.synchronizedMap(WeakHashMap<View, String>())
+    private val badges = Collections.synchronizedMap(WeakHashMap<View, View>())
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    fun mark(msgId: Long) {
+        if (msgId <= 0) return
+        val key = msgId.toString()
+        marks.add(key)
+        val snapshot = synchronized(rows) { rows.entries.toList() }
+        for ((row, rowKey) in snapshot) {
+            if (rowKey == key) mainHandler.post { attach(row, key) }
+        }
+    }
+
+    override fun onCreateView(param: HookParam, view: View) {
+        val msgInfo = try {
+            WeChatMessageViewApi.getMsgInfoFromParam(param)
+        } catch (_: Exception) {
+            return
+        }
+        if (msgInfo.id <= 0) return
+        val key = msgInfo.id.toString()
+        rows[view] = key
+        if (marks.contains(key)) {
+            mainHandler.post { attach(view, key) }
+        } else {
+            removeBadge(view)
+        }
+    }
+
+    private fun removeBadge(row: View) {
+        badges.remove(row)?.let { badge ->
+            (badge.parent as? ViewGroup)?.removeView(badge)
+        }
+    }
+
+    private fun attach(row: View, key: String) {
+        val group = row as? ViewGroup ?: return
+        if (rows[row] != key) return
+        if (badges[row]?.parent != null) return
+        removeBadge(row)
+        val bubble = findBubble(group) ?: return
+        val badge = makeBadge(row)
+        val parent = bubble.parent as? ViewGroup
+        if (parent is LinearLayout && parent.orientation == LinearLayout.HORIZONTAL) {
+            try {
+                parent.addView(badge)
+                badges[row] = badge
+                return
+            } catch (e: Throwable) {
+                WeLogger.e(TAG, "add horizontal recall badge failed", e)
+            }
+        }
+        row.post {
+            if (rows[row] != key || badges[row]?.parent != null) return@post
+            val bpos = IntArray(2).also { bubble.getLocationOnScreen(it) }
+            val rpos = IntArray(2).also { row.getLocationOnScreen(it) }
+            val density = row.resources.displayMetrics.density
+            fun dp(v: Int) = (v * density + 0.5f).toInt()
+            val x = (bpos[0] - rpos[0]) + bubble.width + dp(6)
+            val y = (bpos[1] - rpos[1]) + ((bubble.height - dp(22)) / 2).coerceAtLeast(0)
+            try {
+                if (group is RelativeLayout) {
+                    group.addView(badge, RelativeLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        addRule(RelativeLayout.ALIGN_PARENT_TOP)
+                        addRule(RelativeLayout.ALIGN_PARENT_LEFT)
+                        leftMargin = x
+                        topMargin = y
+                    })
+                } else if (group is FrameLayout) {
+                    group.addView(badge, FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP or Gravity.LEFT
+                    ).apply {
+                        leftMargin = x
+                        topMargin = y
+                    })
+                } else {
+                    return@post
+                }
+                badges[row] = badge
+            } catch (e: Throwable) {
+                WeLogger.e(TAG, "add floating recall badge failed", e)
+            }
+        }
+    }
+
+    private fun makeBadge(row: View): TextView {
+        val density = row.resources.displayMetrics.density
+        fun dp(v: Int) = (v * density + 0.5f).toInt()
+        return TextView(row.context).apply {
+            text = "已撤回"
+            textSize = 11f
+            setTextColor(0xFFB27A22.toInt())
+            includeFontPadding = false
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(9).toFloat()
+                setColor(0xFFFFF5DC.toInt())
+                setStroke(dp(1), 0xFFE1AE5C.toInt())
+            }
+        }
+    }
+
+    private fun findBubble(row: ViewGroup): View? {
+        fun find(view: View, depth: Int): View? {
+            if (depth > 24 || view.visibility != View.VISIBLE) return null
+            if (view.javaClass.name.endsWith(".MMNeat7extView")) return view
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) {
+                    find(view.getChildAt(i), depth + 1)?.let { return it }
+                }
+            }
+            return null
+        }
+        return find(row, 0)
     }
 }
 
