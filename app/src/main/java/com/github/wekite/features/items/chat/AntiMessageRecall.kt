@@ -71,9 +71,16 @@ object AntiMessageRecall : ClickableFeature(), WeXmlParserApi.IAfterParseListene
 
     private val NAME_REGEX = Regex("([\"「])(.*?)([」\"])")
 
+    /** 持久化标记上限：避免无限增长；旧的先淘汰。 */
+    private const val MARK_LIMIT = 2000
+    /** 持久化键：`recall_marks` 保存 "talker\u0001msgId" 列表，顺序即插入顺序。 */
+    private const val MARKS_KEY = "recall_marks"
+    private var persistedMarks by prefOption(MARKS_KEY, LinkedHashSet<String>())
+
     override fun onEnable() {
         WeXmlParserApi.addListener(this)
         WeChatMessageViewApi.addListener(RecallMarks)
+        RecallMarks.restore(persistedMarks)
     }
 
     override fun onDisable() {
@@ -114,7 +121,13 @@ object AntiMessageRecall : ClickableFeature(), WeXmlParserApi.IAfterParseListene
                         return
                     }
 
-                    RecallMarks.mark(msgId)
+                    val markKey = RecallMarks.makeKey(talker, msgId)
+                    RecallMarks.mark(markKey)
+                    persistedMarks = persistedMarks.toCollection(LinkedHashSet()).apply {
+                        remove(markKey)
+                        add(markKey)
+                        while (size > MARK_LIMIT) iterator().remove()
+                    }
                     result[TYPE_KEY] = null
 
                     val replaceMsg = result[".sysmsg.revokemsg.replacemsg"] as? String?
@@ -198,13 +211,20 @@ object AntiMessageRecall : ClickableFeature(), WeXmlParserApi.IAfterParseListene
 private object RecallMarks : WeChatMessageViewApi.ICreateViewListener {
     private const val TAG = "RecallMarks"
     private val marks = Collections.synchronizedSet(LinkedHashSet<String>())
+
+    fun makeKey(talker: String, msgId: Long): String = "$talker\u0001$msgId"
+
+    /** 从持久化记录恢复（模块重新加载 / 微信重启后）。 */
+    fun restore(saved: Set<String>) {
+        marks.clear()
+        marks.addAll(saved)
+        WeLogger.i(TAG, "restored ${saved.size} persisted recall marks")
+    }
     private val rows = Collections.synchronizedMap(WeakHashMap<View, String>())
     private val badges = Collections.synchronizedMap(WeakHashMap<View, View>())
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    fun mark(msgId: Long) {
-        if (msgId <= 0) return
-        val key = msgId.toString()
+    fun mark(key: String) {
         marks.add(key)
         val snapshot = synchronized(rows) { rows.entries.toList() }
         for ((row, rowKey) in snapshot) {
@@ -219,7 +239,7 @@ private object RecallMarks : WeChatMessageViewApi.ICreateViewListener {
             return
         }
         if (msgInfo.id <= 0) return
-        val key = msgInfo.id.toString()
+        val key = RecallMarks.makeKey(msgInfo.talker, msgInfo.id)
         rows[view] = key
         if (marks.contains(key)) {
             mainHandler.post { attach(view, key) }
