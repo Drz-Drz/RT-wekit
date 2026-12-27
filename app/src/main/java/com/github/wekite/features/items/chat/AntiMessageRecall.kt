@@ -66,6 +66,10 @@ object AntiMessageRecall : ClickableFeature(), WeXmlParserApi.IAfterParseListene
     private const val TAG = "AntiMessageRecall"
 
     private var showRecallReminder by prefOption("recall_toast", true)
+    /** WeKit 原版样式：在被撤回消息下方插入一条系统提示行。 */
+    private var insertSystemNotice by prefOption("recall_system_notice", true)
+    /** RT 胶囊样式：保留原消息气泡并挂「已撤回」徽标。 */
+    private var showRecallBadge by prefOption("recall_badge", true)
     private var pattern by prefOption("recall_pattern", $$"↑ 「$sender」尝试撤回上一条消息（已阻止）↑")
     private var timeFormat by prefOption("recall_time_format", "yyyy/MM/dd HH:mm:ss")
 
@@ -79,13 +83,23 @@ object AntiMessageRecall : ClickableFeature(), WeXmlParserApi.IAfterParseListene
 
     override fun onEnable() {
         WeXmlParserApi.addListener(this)
-        WeChatMessageViewApi.addListener(RecallMarks)
         RecallMarks.restore(persistedMarks)
+        syncBadgeListener()
     }
 
     override fun onDisable() {
         WeXmlParserApi.removeListener(this)
         WeChatMessageViewApi.removeListener(RecallMarks)
+    }
+
+    /** 徽标监听随开关动态挂载，开关变化不需要重启微信。 */
+    private fun syncBadgeListener() {
+        if (showRecallBadge) {
+            WeChatMessageViewApi.addListener(RecallMarks)
+        } else {
+            WeChatMessageViewApi.removeListener(RecallMarks)
+            RecallMarks.removeAllBadges()
+        }
     }
 
     override fun onCreateView(param: HookParam, view: View) {
@@ -130,6 +144,11 @@ object AntiMessageRecall : ClickableFeature(), WeXmlParserApi.IAfterParseListene
                     }
                     result[TYPE_KEY] = null
 
+                    if (!insertSystemNotice) {
+                        WeLogger.i(TAG, "blocked message revoke")
+                        return
+                    }
+
                     val replaceMsg = result[".sysmsg.revokemsg.replacemsg"] as? String?
                         ?: return
                     val match = NAME_REGEX.find(replaceMsg)
@@ -162,6 +181,8 @@ object AntiMessageRecall : ClickableFeature(), WeXmlParserApi.IAfterParseListene
     override fun onClick(context: ComponentActivity) {
         showComposeDialog(context) {
             var showRecallReminderInput by remember { mutableStateOf(showRecallReminder) }
+            var insertSystemNoticeInput by remember { mutableStateOf(insertSystemNotice) }
+            var showRecallBadgeInput by remember { mutableStateOf(showRecallBadge) }
             var patternInput by remember { mutableStateOf(pattern) }
             var timeFormatInput by remember { mutableStateOf(timeFormat) }
             AlertDialogContent(
@@ -170,11 +191,31 @@ object AntiMessageRecall : ClickableFeature(), WeXmlParserApi.IAfterParseListene
                     DefaultColumn {
                         ListItem(
                             colors = dialogListItemColors(),
+                            modifier = Modifier.clickable { insertSystemNoticeInput = !insertSystemNoticeInput },
+                            trailingContent = {
+                                Switch(checked = insertSystemNoticeInput, onCheckedChange = null, colors = dialogSwitchColors())
+                            },
+                            supportingContent = { Text("WeKit 原版样式：在被撤回消息下方插入一条提示行") },
+                            headlineContent = { Text("系统提示行") },
+                        )
+
+                        ListItem(
+                            colors = dialogListItemColors(),
+                            modifier = Modifier.clickable { showRecallBadgeInput = !showRecallBadgeInput },
+                            trailingContent = {
+                                Switch(checked = showRecallBadgeInput, onCheckedChange = null, colors = dialogSwitchColors())
+                            },
+                            supportingContent = { Text("RT 胶囊样式：保留原消息气泡并挂「已撤回」徽标") },
+                            headlineContent = { Text("已撤回徽标") },
+                        )
+
+                        ListItem(
+                            colors = dialogListItemColors(),
                             modifier = Modifier.clickable { showRecallReminderInput = !showRecallReminderInput },
                             trailingContent = {
                                 Switch(checked = showRecallReminderInput, onCheckedChange = null, colors = dialogSwitchColors())
                             },
-                            supportingContent = { Text("前台显示 RT 风格提醒；后台或锁屏时使用系统通知") },
+                            supportingContent = { Text("前台弹出提醒卡片；后台或锁屏时使用系统通知") },
                             headlineContent = { Text("撤回提醒") },
                         )
 
@@ -198,6 +239,9 @@ object AntiMessageRecall : ClickableFeature(), WeXmlParserApi.IAfterParseListene
                 confirmButton = {
                     Button({
                         showRecallReminder = showRecallReminderInput
+                        insertSystemNotice = insertSystemNoticeInput
+                        showRecallBadge = showRecallBadgeInput
+                        syncBadgeListener()
                         pattern = patternInput
                         timeFormat = timeFormatInput
                         onDismiss()
@@ -252,6 +296,14 @@ private object RecallMarks : WeChatMessageViewApi.ICreateViewListener {
         badges.remove(row)?.let { badge ->
             (badge.parent as? ViewGroup)?.removeView(badge)
         }
+    }
+
+    fun removeAllBadges() {
+        val snapshot = synchronized(badges) { badges.values.toList() }
+        for (badge in snapshot) {
+            mainHandler.post { (badge.parent as? ViewGroup)?.removeView(badge) }
+        }
+        badges.clear()
     }
 
     private fun attach(row: View, key: String) {
