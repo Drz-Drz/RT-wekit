@@ -406,15 +406,15 @@ private object RecallReminder {
             }
             manager.createNotificationChannel(
                 NotificationChannelCompat.Builder(CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_DEFAULT)
-                    .setName($$"撤回提醒")
+                    .setName("撤回提醒")
                     .setDescription("消息撤回及拦截结果")
                     .build()
             )
             val notification = NotificationCompat.Builder(context)
                 .setChannelId(CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_menu_view)
-                .setContentTitle($$"撤回提醒")
-                .setContentText($$"$message")
+                .setContentTitle("撤回提醒")
+                .setContentText("对方撤回了一条信息")
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setAutoCancel(true)
