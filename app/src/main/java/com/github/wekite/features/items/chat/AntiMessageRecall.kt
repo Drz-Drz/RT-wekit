@@ -12,6 +12,7 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -278,6 +279,9 @@ private object RecallMarks : WeChatMessageViewApi.ICreateViewListener {
     }
     private val rows = Collections.synchronizedMap(WeakHashMap<View, String>())
     private val badges = Collections.synchronizedMap(WeakHashMap<View, View>())
+    private val positionWatchers = Collections.synchronizedMap(
+        WeakHashMap<View, ViewTreeObserver.OnPreDrawListener>()
+    )
     private val mainHandler = Handler(Looper.getMainLooper())
 
     fun mark(key: String) {
@@ -305,17 +309,20 @@ private object RecallMarks : WeChatMessageViewApi.ICreateViewListener {
     }
 
     private fun removeBadge(row: View) {
+        positionWatchers.remove(row)?.let { listener ->
+            val observer = row.viewTreeObserver
+            if (observer.isAlive) observer.removeOnPreDrawListener(listener)
+        }
         badges.remove(row)?.let { badge ->
             (badge.parent as? ViewGroup)?.removeView(badge)
         }
     }
 
     fun removeAllBadges() {
-        val snapshot = synchronized(badges) { badges.values.toList() }
-        for (badge in snapshot) {
-            mainHandler.post { (badge.parent as? ViewGroup)?.removeView(badge) }
+        val snapshot = synchronized(badges) { badges.keys.toList() }
+        for (row in snapshot) {
+            mainHandler.post { removeBadge(row) }
         }
-        badges.clear()
     }
 
     private fun attach(row: View, key: String) {
@@ -323,95 +330,71 @@ private object RecallMarks : WeChatMessageViewApi.ICreateViewListener {
         if (rows[row] != key) return
         if (badges[row]?.parent != null) return
         removeBadge(row)
-        // 原消息气泡可能已被宿主隐藏（例如被改成撤回态），此时徽标改为挂在消息行右侧。
-        val bubble = findBubble(group)
         val badge = makeBadge(row)
-        if (bubble == null) {
-            addBadgeToRow(row, group, badge, key)
+        val density = row.resources.displayMetrics.density
+        fun dp(v: Int) = (v * density + 0.5f).toInt()
+        val params = when (group) {
+            is RelativeLayout -> RelativeLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                addRule(RelativeLayout.ALIGN_PARENT_TOP)
+                addRule(RelativeLayout.ALIGN_PARENT_LEFT)
+            }
+            is FrameLayout -> FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.LEFT,
+            )
+            else -> {
+                WeLogger.w(TAG, "unsupported message row container ${group.javaClass.name}")
+                return
+            }
+        }
+        badge.visibility = View.INVISIBLE
+        try {
+            group.addView(badge, params)
+            badges[row] = badge
+        } catch (e: Throwable) {
+            WeLogger.e(TAG, "add anchored recall badge failed", e)
             return
         }
-        val parent = bubble.parent as? ViewGroup
-        if (parent is LinearLayout && parent.orientation == LinearLayout.HORIZONTAL) {
-            try {
-                parent.addView(badge)
-                badges[row] = badge
-                return
-            } catch (e: Throwable) {
-                WeLogger.e(TAG, "add horizontal recall badge failed", e)
+
+        // Bind happens before image loading/layout settles. Recompute the badge
+        // anchor on every pre-draw so recycled rows and async image-size changes
+        // cannot leave it at a stale (or row-corner fallback) coordinate.
+        val watcher = ViewTreeObserver.OnPreDrawListener {
+            if (rows[row] != key || badges[row] !== badge || badge.parent !== group) {
+                positionWatchers.remove(row)
+                row.viewTreeObserver.takeIf { it.isAlive }?.removeOnPreDrawListener(this)
+                return@OnPreDrawListener true
             }
-        }
-        row.post {
-            if (rows[row] != key || badges[row]?.parent != null) return@post
+            val bubble = findBubble(group)
+            if (bubble == null || bubble.width <= 0 || bubble.height <= 0 || row.width <= 0) {
+                badge.visibility = View.INVISIBLE
+                return@OnPreDrawListener true
+            }
             val bpos = IntArray(2).also { bubble.getLocationOnScreen(it) }
             val rpos = IntArray(2).also { row.getLocationOnScreen(it) }
-            val density = row.resources.displayMetrics.density
-            fun dp(v: Int) = (v * density + 0.5f).toInt()
-            val x = (bpos[0] - rpos[0]) + bubble.width + dp(6)
-            val y = (bpos[1] - rpos[1]) + ((bubble.height - dp(22)) / 2).coerceAtLeast(0)
-            try {
-                if (group is RelativeLayout) {
-                    group.addView(badge, RelativeLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply {
-                        addRule(RelativeLayout.ALIGN_PARENT_TOP)
-                        addRule(RelativeLayout.ALIGN_PARENT_LEFT)
-                        leftMargin = x
-                        topMargin = y
-                    })
-                } else if (group is FrameLayout) {
-                    group.addView(badge, FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        Gravity.TOP or Gravity.LEFT
-                    ).apply {
-                        leftMargin = x
-                        topMargin = y
-                    })
-                } else {
-                    return@post
+            val x = bpos[0] - rpos[0] + bubble.width + dp(6)
+            val y = bpos[1] - rpos[1] + ((bubble.height - dp(22)) / 2).coerceAtLeast(0)
+            when (val lp = badge.layoutParams) {
+                is RelativeLayout.LayoutParams -> {
+                    lp.leftMargin = x
+                    lp.topMargin = y
+                    badge.layoutParams = lp
                 }
-                badges[row] = badge
-            } catch (e: Throwable) {
-                WeLogger.e(TAG, "add floating recall badge failed", e)
+                is FrameLayout.LayoutParams -> {
+                    lp.leftMargin = x
+                    lp.topMargin = y
+                    badge.layoutParams = lp
+                }
             }
+            badge.visibility = View.VISIBLE
+            true
         }
-    }
-
-    /** 找不到原气泡时，把徽标固定到消息行右上角，保证 RT 样式一定可见。 */
-    private fun addBadgeToRow(row: View, group: ViewGroup, badge: View, key: String) {
-        fun place() {
-            if (rows[row] != key || badges[row]?.parent != null) return
-            try {
-                val density = row.resources.displayMetrics.density
-                fun dp(v: Int) = (v * density + 0.5f).toInt()
-                val lp = when (group) {
-                    is RelativeLayout -> RelativeLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply {
-                        addRule(RelativeLayout.ALIGN_PARENT_TOP)
-                        addRule(RelativeLayout.ALIGN_PARENT_RIGHT)
-                        topMargin = dp(6)
-                        rightMargin = dp(6)
-                    }
-                    is FrameLayout -> FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        Gravity.TOP or Gravity.RIGHT
-                    ).apply {
-                        topMargin = dp(6)
-                        rightMargin = dp(6)
-                    }
-                    else -> null
-                } ?: return
-                group.addView(badge, lp)
-                badges[row] = badge
-            } catch (e: Throwable) {
-                WeLogger.e(TAG, "add row-level recall badge failed", e)
-            }
-        }
-        if (row.isAttachedToWindow) place() else row.post { place() }
+        positionWatchers[row] = watcher
+        row.viewTreeObserver.addOnPreDrawListener(watcher)
     }
 
     private fun makeBadge(row: View): TextView {
