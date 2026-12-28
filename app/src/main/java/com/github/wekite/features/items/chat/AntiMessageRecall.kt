@@ -144,15 +144,23 @@ object AntiMessageRecall : ClickableFeature(), WeXmlParserApi.IAfterParseListene
                     }
                     result[TYPE_KEY] = null
 
+                    val replaceMsg = result[".sysmsg.revokemsg.replacemsg"] as? String
+                    val match = replaceMsg?.let { NAME_REGEX.find(it) }
+                    val senderName = match?.groupValues?.get(2) ?: "对方"
+
+                    // 撤回提醒与样式开关相互独立：只开 RT 徽标时同样弹出。
+                    if (showRecallReminder) {
+                        RecallReminder.show(
+                            reminderText(senderName, msgInfo),
+                            talker,
+                            senderName,
+                        )
+                    }
+
                     if (!insertSystemNotice) {
                         WeLogger.i(TAG, "blocked message revoke")
                         return
                     }
-
-                    val replaceMsg = result[".sysmsg.revokemsg.replacemsg"] as? String?
-                        ?: return
-                    val match = NAME_REGEX.find(replaceMsg)
-                    val senderName = match?.groupValues?.get(2) ?: return
 
                     val interceptNotice = pattern
                         .replace($$"$sender", senderName)
@@ -168,15 +176,19 @@ object AntiMessageRecall : ClickableFeature(), WeXmlParserApi.IAfterParseListene
                         afterMsgId = msgId
                     )
 
-                    if (showRecallReminder) {
-                        RecallReminder.show(interceptNotice, talker, senderName)
-                    }
-
                     WeLogger.i(TAG, "blocked message revoke")
                 }
             }
         }
     }
+
+    /** 弹出提醒用的文案：与系统提示行共用同一套占位符格式。 */
+    private fun reminderText(senderName: String, msgInfo: MessageInfo): String =
+        pattern
+            .replace($$"$sender", senderName)
+            .replace($$"$sendTime", formatEpoch(msgInfo.createTime, timeFormat))
+            .replace($$"$recallTime", formatEpoch(System.currentTimeMillis(), timeFormat))
+            .replace($$"$content", msgInfo.humanReadableRepr)
 
     override fun onClick(context: ComponentActivity) {
         showComposeDialog(context) {
@@ -311,8 +323,13 @@ private object RecallMarks : WeChatMessageViewApi.ICreateViewListener {
         if (rows[row] != key) return
         if (badges[row]?.parent != null) return
         removeBadge(row)
-        val bubble = findBubble(group) ?: return
+        // 原消息气泡可能已被宿主隐藏（例如被改成撤回态），此时徽标改为挂在消息行右侧。
+        val bubble = findBubble(group)
         val badge = makeBadge(row)
+        if (bubble == null) {
+            addBadgeToRow(row, group, badge, key)
+            return
+        }
         val parent = bubble.parent as? ViewGroup
         if (parent is LinearLayout && parent.orientation == LinearLayout.HORIZONTAL) {
             try {
@@ -359,6 +376,42 @@ private object RecallMarks : WeChatMessageViewApi.ICreateViewListener {
                 WeLogger.e(TAG, "add floating recall badge failed", e)
             }
         }
+    }
+
+    /** 找不到原气泡时，把徽标固定到消息行右上角，保证 RT 样式一定可见。 */
+    private fun addBadgeToRow(row: View, group: ViewGroup, badge: View, key: String) {
+        fun place() {
+            if (rows[row] != key || badges[row]?.parent != null) return
+            try {
+                val density = row.resources.displayMetrics.density
+                fun dp(v: Int) = (v * density + 0.5f).toInt()
+                val lp = when (group) {
+                    is RelativeLayout -> RelativeLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        addRule(RelativeLayout.ALIGN_PARENT_TOP)
+                        addRule(RelativeLayout.ALIGN_PARENT_RIGHT)
+                        topMargin = dp(6)
+                        rightMargin = dp(6)
+                    }
+                    is FrameLayout -> FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP or Gravity.RIGHT
+                    ).apply {
+                        topMargin = dp(6)
+                        rightMargin = dp(6)
+                    }
+                    else -> null
+                } ?: return
+                group.addView(badge, lp)
+                badges[row] = badge
+            } catch (e: Throwable) {
+                WeLogger.e(TAG, "add row-level recall badge failed", e)
+            }
+        }
+        if (row.isAttachedToWindow) place() else row.post { place() }
     }
 
     private fun makeBadge(row: View): TextView {
