@@ -363,35 +363,37 @@ private object RecallMarks : WeChatMessageViewApi.ICreateViewListener {
         // Bind happens before image loading/layout settles. Recompute the badge
         // anchor on every pre-draw so recycled rows and async image-size changes
         // cannot leave it at a stale (or row-corner fallback) coordinate.
-        val watcher = ViewTreeObserver.OnPreDrawListener {
-            if (rows[row] != key || badges[row] !== badge || badge.parent !== group) {
-                positionWatchers.remove(row)
-                row.viewTreeObserver.takeIf { it.isAlive }?.removeOnPreDrawListener(this)
-                return@OnPreDrawListener true
-            }
-            val bubble = findBubble(group)
-            if (bubble == null || bubble.width <= 0 || bubble.height <= 0 || row.width <= 0) {
-                badge.visibility = View.INVISIBLE
-                return@OnPreDrawListener true
-            }
-            val bpos = IntArray(2).also { bubble.getLocationOnScreen(it) }
-            val rpos = IntArray(2).also { row.getLocationOnScreen(it) }
-            val x = bpos[0] - rpos[0] + bubble.width + dp(6)
-            val y = bpos[1] - rpos[1] + ((bubble.height - dp(22)) / 2).coerceAtLeast(0)
-            when (val lp = badge.layoutParams) {
-                is RelativeLayout.LayoutParams -> {
-                    lp.leftMargin = x
-                    lp.topMargin = y
-                    badge.layoutParams = lp
+        val watcher = object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (rows[row] != key || badges[row] !== badge || badge.parent !== group) {
+                    positionWatchers.remove(row)
+                    row.viewTreeObserver.takeIf { it.isAlive }?.removeOnPreDrawListener(this)
+                    return true
                 }
-                is FrameLayout.LayoutParams -> {
-                    lp.leftMargin = x
-                    lp.topMargin = y
-                    badge.layoutParams = lp
+                val bubble = findBubble(group)
+                if (bubble == null || bubble.width <= 0 || bubble.height <= 0 || row.width <= 0) {
+                    badge.visibility = View.INVISIBLE
+                    return true
                 }
+                val bpos = IntArray(2).also { bubble.getLocationOnScreen(it) }
+                val rpos = IntArray(2).also { row.getLocationOnScreen(it) }
+                val x = bpos[0] - rpos[0] + bubble.width + dp(6)
+                val y = bpos[1] - rpos[1] + ((bubble.height - dp(22)) / 2).coerceAtLeast(0)
+                when (val lp = badge.layoutParams) {
+                    is RelativeLayout.LayoutParams -> {
+                        lp.leftMargin = x
+                        lp.topMargin = y
+                        badge.layoutParams = lp
+                    }
+                    is FrameLayout.LayoutParams -> {
+                        lp.leftMargin = x
+                        lp.topMargin = y
+                        badge.layoutParams = lp
+                    }
+                }
+                badge.visibility = View.VISIBLE
+                return true
             }
-            badge.visibility = View.VISIBLE
-            true
         }
         positionWatchers[row] = watcher
         row.viewTreeObserver.addOnPreDrawListener(watcher)
