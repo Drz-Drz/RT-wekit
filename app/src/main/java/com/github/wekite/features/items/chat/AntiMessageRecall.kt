@@ -453,7 +453,34 @@ private object RecallMarks : WeChatMessageViewApi.ICreateViewListener {
             }
         }
         findImage(row, 0)
-        return best
+        best?.let { return it }
+
+        // Voice bubbles have no MMNeat7extView and no large ImageView:
+        // WeChat builds them as a RelativeLayout holding an AnimImageView
+        // (voice icon, a TextView subclass) plus the duration text.
+        // Walk up from the icon to the nearest container big enough to be the bubble.
+        var voiceIcon: View? = null
+        fun findVoiceIcon(view: View, depth: Int) {
+            if (voiceIcon != null || depth > 24 || view.visibility != View.VISIBLE) return
+            if (view.javaClass.name.endsWith(".AnimImageView")) {
+                voiceIcon = view
+                return
+            }
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) findVoiceIcon(view.getChildAt(i), depth + 1)
+            }
+        }
+        findVoiceIcon(row, 0)
+        var parent = voiceIcon?.parent as? ViewGroup
+        val minVoiceWidth = (40 * density).toInt()
+        val minVoiceHeight = (24 * density).toInt()
+        while (parent != null && parent !== row) {
+            val width = maxOf(parent.width, parent.measuredWidth)
+            val height = maxOf(parent.height, parent.measuredHeight)
+            if (width >= minVoiceWidth && height >= minVoiceHeight) return parent
+            parent = parent.parent as? ViewGroup
+        }
+        return null
     }
 }
 
