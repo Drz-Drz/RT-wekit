@@ -488,7 +488,7 @@ private object RecallMarks : WeChatMessageViewApi.ICreateViewListener {
         // (or hide the icon). Fall back to the smallest visible backgrounded
         // container in the row: that is the bubble itself, not the row wrapper.
         var bestGroup: ViewGroup? = null
-        var bestArea = Int.MAX_VALUE
+        var bestGroupArea = Int.MAX_VALUE
         fun findBubbleGroup(view: View, depth: Int) {
             if (depth > 24 || view.visibility != View.VISIBLE) return
             if (view is ViewGroup && view !== row && view.background != null) {
@@ -496,9 +496,9 @@ private object RecallMarks : WeChatMessageViewApi.ICreateViewListener {
                 val height = maxOf(view.height, view.measuredHeight)
                 if (width >= minVoiceWidth && height >= minVoiceHeight) {
                     val area = width * height
-                    if (area < bestArea) {
+                    if (area < bestGroupArea) {
                         bestGroup = view
-                        bestArea = area
+                        bestGroupArea = area
                     }
                 }
             }
