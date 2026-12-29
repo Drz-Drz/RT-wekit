@@ -464,7 +464,7 @@ private object RecallMarks : WeChatMessageViewApi.ICreateViewListener {
         // Walk up from the icon to the nearest container big enough to be the bubble.
         var voiceIcon: View? = null
         fun findVoiceIcon(view: View, depth: Int) {
-            if (voiceIcon != null || depth > 24 || view.visibility != View.VISIBLE) return
+            if (voiceIcon != null || depth > 24) return
             if (view.javaClass.name.contains("AnimImageView")) {
                 voiceIcon = view
                 return
@@ -480,13 +480,54 @@ private object RecallMarks : WeChatMessageViewApi.ICreateViewListener {
         while (parent != null && parent !== row) {
             val width = maxOf(parent.width, parent.measuredWidth)
             val height = maxOf(parent.height, parent.measuredHeight)
-            if (width >= minVoiceWidth && height >= minVoiceHeight) return parent
+            if (parent.visibility == View.VISIBLE &&
+                width >= minVoiceWidth && height >= minVoiceHeight) return parent
             parent = parent.parent as? ViewGroup
         }
 
         // Some WeChat renderers draw the voice bubble without an AnimImageView
-        // (or hide the icon). Fall back to the smallest visible backgrounded
-        // container in the row: that is the bubble itself, not the row wrapper.
+        // (received voice uses a FrameLayout with a plain ImageView icon).
+        // Pick the smallest visible container that holds both an icon image
+        // and a text (the duration), which is the bubble, not the row wrapper.
+        var bestIconTextGroup: ViewGroup? = null
+        var bestIconTextArea = Int.MAX_VALUE
+        fun hasIconAndText(root: View, depth: Int): Boolean {
+            var hasIcon = false
+            var hasText = false
+            fun walk(view: View, d: Int) {
+                if (d > 24 || view.visibility != View.VISIBLE) return
+                if (view is ImageView) hasIcon = true
+                if (view.javaClass.name.contains("AnimImageView")) hasIcon = true
+                if (view is TextView) hasText = true
+                if (view is ViewGroup) {
+                    for (i in 0 until view.childCount) walk(view.getChildAt(i), d + 1)
+                }
+            }
+            walk(root, depth)
+            return hasIcon && hasText
+        }
+        fun findIconTextGroup(view: View, depth: Int) {
+            if (depth > 24 || view.visibility != View.VISIBLE) return
+            if (view is ViewGroup && view !== row) {
+                val width = maxOf(view.width, view.measuredWidth)
+                val height = maxOf(view.height, view.measuredHeight)
+                if (width >= minVoiceWidth && height >= minVoiceHeight &&
+                    hasIconAndText(view, depth + 1)) {
+                    val area = width * height
+                    if (area < bestIconTextArea) {
+                        bestIconTextGroup = view
+                        bestIconTextArea = area
+                    }
+                }
+            }
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) findIconTextGroup(view.getChildAt(i), depth + 1)
+            }
+        }
+        findIconTextGroup(row, 0)
+        bestIconTextGroup?.let { return it }
+
+        // Last resort: the smallest visible backgrounded container in the row.
         var bestGroup: ViewGroup? = null
         var bestGroupArea = Int.MAX_VALUE
         fun findBubbleGroup(view: View, depth: Int) {
