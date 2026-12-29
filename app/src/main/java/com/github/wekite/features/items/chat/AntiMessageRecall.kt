@@ -301,6 +301,9 @@ private object RecallMarks : WeChatMessageViewApi.ICreateViewListener {
         if (msgInfo.id <= 0) return
         val key = RecallMarks.makeKey(msgInfo.talker, msgInfo.id)
         rows[view] = key
+        if (msgInfo.typeCode == MessageType.VOICE.code) {
+            WeLogger.i(TAG, "voice row msgId=${msgInfo.id} view=${view.javaClass.name} group=${view is ViewGroup}")
+        }
         if (marks.contains(key)) {
             mainHandler.post { attach(view, key) }
         } else {
@@ -462,7 +465,7 @@ private object RecallMarks : WeChatMessageViewApi.ICreateViewListener {
         var voiceIcon: View? = null
         fun findVoiceIcon(view: View, depth: Int) {
             if (voiceIcon != null || depth > 24 || view.visibility != View.VISIBLE) return
-            if (view.javaClass.name.endsWith(".AnimImageView")) {
+            if (view.javaClass.name.contains("AnimImageView")) {
                 voiceIcon = view
                 return
             }
@@ -480,6 +483,31 @@ private object RecallMarks : WeChatMessageViewApi.ICreateViewListener {
             if (width >= minVoiceWidth && height >= minVoiceHeight) return parent
             parent = parent.parent as? ViewGroup
         }
+
+        // Some WeChat renderers draw the voice bubble without an AnimImageView
+        // (or hide the icon). Fall back to the smallest visible backgrounded
+        // container in the row: that is the bubble itself, not the row wrapper.
+        var bestGroup: ViewGroup? = null
+        var bestArea = Int.MAX_VALUE
+        fun findBubbleGroup(view: View, depth: Int) {
+            if (depth > 24 || view.visibility != View.VISIBLE) return
+            if (view is ViewGroup && view !== row && view.background != null) {
+                val width = maxOf(view.width, view.measuredWidth)
+                val height = maxOf(view.height, view.measuredHeight)
+                if (width >= minVoiceWidth && height >= minVoiceHeight) {
+                    val area = width * height
+                    if (area < bestArea) {
+                        bestGroup = view
+                        bestArea = area
+                    }
+                }
+            }
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) findBubbleGroup(view.getChildAt(i), depth + 1)
+            }
+        }
+        findBubbleGroup(row, 0)
+        bestGroup?.let { return it }
         return null
     }
 }
